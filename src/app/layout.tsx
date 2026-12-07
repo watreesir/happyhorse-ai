@@ -5,6 +5,7 @@ import NextTopLoader from 'nextjs-toploader';
 
 import { envConfigs } from '@/config';
 import { locales } from '@/config/locale';
+import { PlausibleAnalytics } from '@/shared/blocks/common/plausible-analytics';
 import { UtmCapture } from '@/shared/blocks/common/utm-capture';
 import { getAllConfigs } from '@/shared/models/config';
 import { getAdsService } from '@/shared/services/ads';
@@ -131,6 +132,8 @@ export default async function RootLayout({
         {analyticsMetaTags}
         {/* inject analytics head scripts */}
         {analyticsHeadScripts}
+        {/* self-hosted Plausible: production domain only, loaded once */}
+        <PlausibleAnalytics />
 
         {/* inject affiliate meta tags */}
         {affiliateMetaTags}
