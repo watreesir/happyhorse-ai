@@ -21,6 +21,11 @@ import {
 } from '@/shared/models/chat_message';
 import { getAllConfigs } from '@/shared/models/config';
 import { getUserInfo } from '@/shared/models/user';
+import { isPromptModerationError } from '@/shared/services/creem-moderation';
+import {
+  moderateImagesWithSeeApi,
+  moderateTextWithSeeApi,
+} from '@/shared/services/seeapi-moderation';
 
 export async function POST(req: Request) {
   try {
@@ -69,6 +74,32 @@ export async function POST(req: Request) {
     }
 
     const openrouterBaseUrl = configs.openrouter_base_url;
+
+    // SeeAPI checks (fail closed) on what the user sends: text parts and attached images.
+    const parts = message.parts as Array<Record<string, unknown>>;
+    const userText = parts
+      .filter((part) => part.type === 'text' && typeof part.text === 'string')
+      .map((part) => part.text as string)
+      .join('\n');
+    const userImages = parts
+      .filter(
+        (part) =>
+          part.type === 'file' &&
+          typeof part.url === 'string' &&
+          String(part.mediaType || '').startsWith('image/')
+      )
+      .map((part) => part.url as string);
+    if (
+      parts.some(
+        (part) =>
+          part.type === 'file' &&
+          !String(part.mediaType || '').startsWith('image/')
+      )
+    ) {
+      throw new Error('only image attachments are supported');
+    }
+    await moderateTextWithSeeApi(userText);
+    await moderateImagesWithSeeApi(userImages);
 
     const currentTime = new Date();
 
@@ -152,6 +183,9 @@ export async function POST(req: Request) {
     });
   } catch (e: any) {
     console.log('chat failed:', e);
+    if (isPromptModerationError(e)) {
+      return new Response(e.message, { status: e.status });
+    }
     return new Response(e.message, { status: 500 });
   }
 }
