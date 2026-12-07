@@ -3,7 +3,6 @@ import {
   ClarityAnalyticsProvider,
   GoogleAnalyticsProvider,
   OpenPanelAnalyticsProvider,
-  PlausibleAnalyticsProvider,
   VercelAnalyticsProvider,
 } from '@/extensions/analytics';
 import { Configs, getAllConfigs } from '@/shared/models/config';
@@ -28,15 +27,9 @@ export function getAnalyticsManagerWithConfigs(configs: Configs) {
     );
   }
 
-  // plausible
-  if (configs.plausible_domain && configs.plausible_src) {
-    analytics.addProvider(
-      new PlausibleAnalyticsProvider({
-        domain: configs.plausible_domain,
-        src: configs.plausible_src,
-      })
-    );
-  }
+  // plausible: loaded by <PlausibleAnalytics /> in the root layout (self-hosted,
+  // production domain only). The admin plausible_* settings are ignored here so
+  // the script is never injected twice.
 
   // openpanel
   if (configs.openpanel_client_id) {
