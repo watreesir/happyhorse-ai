@@ -41,6 +41,12 @@ import {
   calculateVideoCreditsCost,
   getPricingSnapshot,
 } from '@/shared/services/pricing';
+import {
+  collectAIGenerationImageUrls,
+  moderateAITaskOutput,
+  moderateImagesWithSeeApi,
+  moderateTextWithSeeApi,
+} from '@/shared/services/seeapi-moderation';
 
 const GUEST_TRIAL_ENABLED = process.env.GUEST_TRIAL_ENABLED !== 'false';
 
@@ -55,7 +61,8 @@ function resolveVideoCreditsCost({
 }) {
   const resolution = options?.resolution === '720p' ? '720p' : '1080p';
   const isHappyHorse = isHappyHorseProviderModel(provider, model);
-  const isHappyHorseEdit = isHappyHorse && typeof options?.video_url === 'string';
+  const isHappyHorseEdit =
+    isHappyHorse && typeof options?.video_url === 'string';
   const billingDurationSource = isHappyHorseEdit
     ? options?.source_duration
     : options?.duration;
@@ -211,6 +218,23 @@ export async function POST(request: Request) {
       ].join(':'),
     });
 
+    // SeeAPI checks (fail closed): every prompt text, and every input image the provider will read.
+    const settled = await Promise.allSettled([
+      moderateTextWithSeeApi(buildModerationPrompt(moderationTexts)),
+      moderateImagesWithSeeApi(collectAIGenerationImageUrls(options)),
+    ]);
+    const moderationFailures = settled
+      .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+      .map((r) => r.reason);
+    if (moderationFailures.length > 0) {
+      throw (
+        moderationFailures.find(
+          (e) =>
+            isPromptModerationError(e) && e.code === 'PROMPT_MODERATION_DENIED'
+        ) ?? moderationFailures[0]
+      );
+    }
+
     let taskUserId = user?.id || '';
 
     if (!user) {
@@ -285,11 +309,45 @@ export async function POST(request: Request) {
     }
     externalTaskCreated = true;
 
+    // Providers that answer at once return their images here: check them before saving (fail closed).
+    const outputModeration = await moderateAITaskOutput({
+      previousStatus: reservedTask.status,
+      previousTaskInfo: null,
+      result: {
+        ...result,
+        taskStatus: result.taskStatus || AITaskStatus.PENDING,
+      },
+      successStatus: AITaskStatus.SUCCESS,
+      failedStatus: AITaskStatus.FAILED,
+    });
+    const finalResult =
+      outputModeration.kind === 'keep'
+        ? {
+            ...result,
+            taskStatus: AITaskStatus.FAILED,
+            taskInfo: {
+              status: 'moderation_unavailable',
+              errorMessage:
+                'Safety check is temporarily unavailable. Please try again later.',
+            },
+            taskResult: null,
+          }
+        : outputModeration.result;
+
     const updatedTask = await updateAITaskById(reservedTask.id, {
-      status: result.taskStatus || AITaskStatus.PENDING,
+      status: finalResult.taskStatus,
       taskId: result.taskId,
-      taskInfo: result.taskInfo ? JSON.stringify(result.taskInfo) : null,
-      taskResult: result.taskResult ? JSON.stringify(result.taskResult) : null,
+      taskInfo: finalResult.taskInfo
+        ? JSON.stringify(finalResult.taskInfo)
+        : null,
+      taskResult: finalResult.taskResult
+        ? JSON.stringify(finalResult.taskResult)
+        : null,
+      // A result that could not be checked is refunded; a blocked one keeps its charge.
+      creditId:
+        outputModeration.kind === 'keep'
+          ? reservedCreditId || undefined
+          : undefined,
     });
 
     if (!updatedTask) {

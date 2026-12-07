@@ -1,3 +1,4 @@
+import { AITaskStatus } from '@/extensions/ai/types';
 import { respData, respErr } from '@/shared/lib/resp';
 import {
   findAITaskById,
@@ -13,6 +14,7 @@ import {
 import { getUserInfo } from '@/shared/models/user';
 import { getAIService } from '@/shared/services/ai';
 import { sendAITaskCompletionEmailIfNeeded } from '@/shared/services/ai-task-notify';
+import { moderateAITaskOutput } from '@/shared/services/seeapi-moderation';
 
 export async function POST(req: Request) {
   try {
@@ -76,11 +78,29 @@ export async function POST(req: Request) {
     const previousStatus = task.status;
 
     // update ai task
+    // SeeAPI output check (fail closed) before a successful result is saved or shown.
+    const outputModeration = await moderateAITaskOutput({
+      previousStatus: task.status,
+      previousTaskInfo: task.taskInfo,
+      result,
+      successStatus: AITaskStatus.SUCCESS,
+      failedStatus: AITaskStatus.FAILED,
+    });
+    if (outputModeration.kind === 'keep') {
+      return respData(task);
+    }
+    const moderatedResult = outputModeration.result;
+
     const updateAITask: UpdateAITask = {
-      status: result.taskStatus,
-      taskInfo: result.taskInfo ? JSON.stringify(result.taskInfo) : null,
-      taskResult: result.taskResult ? JSON.stringify(result.taskResult) : null,
-      creditId: task.creditId, // credit consumption record id
+      status: moderatedResult.taskStatus,
+      taskInfo: moderatedResult.taskInfo
+        ? JSON.stringify(moderatedResult.taskInfo)
+        : null,
+      taskResult: moderatedResult.taskResult
+        ? JSON.stringify(moderatedResult.taskResult)
+        : null,
+      // A blocked result keeps its charge: the provider already ran it.
+      creditId: outputModeration.kind === 'blocked' ? undefined : task.creditId,
     };
 
     const shouldPersist =

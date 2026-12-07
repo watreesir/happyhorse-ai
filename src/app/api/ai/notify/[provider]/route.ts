@@ -1,3 +1,4 @@
+import { AITaskStatus } from '@/extensions/ai/types';
 import { respData, respErr } from '@/shared/lib/resp';
 import {
   findAITaskByProviderTaskId,
@@ -6,6 +7,7 @@ import {
 } from '@/shared/models/ai_task';
 import { getAIService } from '@/shared/services/ai';
 import { sendAITaskCompletionEmailIfNeeded } from '@/shared/services/ai-task-notify';
+import { moderateAITaskOutput } from '@/shared/services/seeapi-moderation';
 
 function extractTaskIdFromPayload(payload: any): string | null {
   if (!payload || typeof payload !== 'object') {
@@ -20,8 +22,7 @@ function extractTaskIdFromPayload(payload: any): string | null {
 
   const data = payload.data;
   if (data && typeof data === 'object') {
-    const nested =
-      data.taskId || data.task_id || data.id || data.request_id;
+    const nested = data.taskId || data.task_id || data.id || data.request_id;
     if (typeof nested === 'string' && nested.trim()) {
       return nested.trim();
     }
@@ -101,11 +102,34 @@ export async function POST(
     }
 
     const previousStatus = task.status;
+    // SeeAPI output check (fail closed) before a successful result is saved or shown.
+    const outputModeration = await moderateAITaskOutput({
+      previousStatus: task.status,
+      previousTaskInfo: task.taskInfo,
+      result,
+      successStatus: AITaskStatus.SUCCESS,
+      failedStatus: AITaskStatus.FAILED,
+    });
+    if (outputModeration.kind === 'keep') {
+      return respData({
+        accepted: true,
+        provider,
+        id: task.id,
+        status: task.status,
+      });
+    }
+    const moderatedResult = outputModeration.result;
+
     const updateAITask: UpdateAITask = {
-      status: result.taskStatus,
-      taskInfo: result.taskInfo ? JSON.stringify(result.taskInfo) : null,
-      taskResult: result.taskResult ? JSON.stringify(result.taskResult) : null,
-      creditId: task.creditId,
+      status: moderatedResult.taskStatus,
+      taskInfo: moderatedResult.taskInfo
+        ? JSON.stringify(moderatedResult.taskInfo)
+        : null,
+      taskResult: moderatedResult.taskResult
+        ? JSON.stringify(moderatedResult.taskResult)
+        : null,
+      // A blocked result keeps its charge: the provider already ran it.
+      creditId: outputModeration.kind === 'blocked' ? undefined : task.creditId,
     };
 
     const shouldPersist =

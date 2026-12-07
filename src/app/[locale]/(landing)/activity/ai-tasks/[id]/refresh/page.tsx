@@ -6,6 +6,7 @@ import { Empty } from '@/shared/blocks/common';
 import { findAITaskById, updateAITaskById } from '@/shared/models/ai_task';
 import { getAIService } from '@/shared/services/ai';
 import { sendAITaskCompletionEmailIfNeeded } from '@/shared/services/ai-task-notify';
+import { moderateAITaskOutput } from '@/shared/services/seeapi-moderation';
 
 export default async function RefreshAITaskPage({
   params,
@@ -38,13 +39,28 @@ export default async function RefreshAITaskPage({
       model: task.model,
     });
 
-    if (result && result.taskStatus && result.taskInfo) {
+    // SeeAPI output check (fail closed); a check that could not run leaves the task pending.
+    const outputModeration =
+      result && result.taskStatus && result.taskInfo
+        ? await moderateAITaskOutput({
+            previousStatus: task.status,
+            previousTaskInfo: task.taskInfo,
+            result,
+            successStatus: AITaskStatus.SUCCESS,
+            failedStatus: AITaskStatus.FAILED,
+          })
+        : null;
+
+    if (outputModeration && outputModeration.kind !== 'keep') {
+      const moderatedResult = outputModeration.result;
       const previousStatus = task.status;
       const updatedTask = await updateAITaskById(task.id, {
-        status: result.taskStatus,
-        taskInfo: result.taskInfo ? JSON.stringify(result.taskInfo) : null,
-        taskResult: result.taskResult
-          ? JSON.stringify(result.taskResult)
+        status: moderatedResult.taskStatus,
+        taskInfo: moderatedResult.taskInfo
+          ? JSON.stringify(moderatedResult.taskInfo)
+          : null,
+        taskResult: moderatedResult.taskResult
+          ? JSON.stringify(moderatedResult.taskResult)
           : null,
       });
       if (updatedTask) {
