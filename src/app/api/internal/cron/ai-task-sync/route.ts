@@ -11,7 +11,7 @@ import {
 } from '@/shared/services/ai-task-sync';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 120;
+export const maxDuration = 30;
 
 // Background sync for renders whose page was closed. Without it a task only
 // moved forward while the user's browser kept polling /api/ai/query, so a
@@ -19,7 +19,7 @@ export const maxDuration = 120;
 const IDLE_MS = 2 * 60_000; // the open page polls every few seconds; leave those alone
 const LOOKBACK_MS = 3 * 24 * 60 * 60_000;
 const BATCH = 25;
-const RUN_BUDGET_MS = 90_000;
+const RUN_BUDGET_MS = 20_000; // vercel.json caps api functions at 30 s
 
 function timeoutMs() {
   const minutes = Number.parseInt(
