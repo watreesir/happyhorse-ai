@@ -175,7 +175,7 @@ export async function failTimedOutAITask(task: AITask): Promise<AITask | null> {
       }),
       creditId: task.creditId,
     },
-    { expectStatus: task.status }
+    { expectStatus: task.status, requireNoModerationPending: true }
   );
   if (!failed) {
     return null;

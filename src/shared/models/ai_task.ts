@@ -109,7 +109,7 @@ export async function findAITaskByProviderTaskId({
 export async function updateAITaskById(
   id: string,
   updateAITask: UpdateAITask,
-  opts: { expectStatus?: string } = {}
+  opts: { expectStatus?: string; requireNoModerationPending?: boolean } = {}
 ) {
   const result = await db().transaction(async (tx: any) => {
     // Optional compare-and-set: only apply (and refund) if the task is still in
@@ -120,7 +120,17 @@ export async function updateAITaskById(
       const [claimed] = await tx
         .update(aiTask)
         .set({ updatedAt: new Date() })
-        .where(and(eq(aiTask.id, id), eq(aiTask.status, opts.expectStatus)))
+        .where(
+          and(
+            eq(aiTask.id, id),
+            eq(aiTask.status, opts.expectStatus),
+            // Timeout path: never overwrite a finished render whose output
+            // check was deferred by another poll in the meantime.
+            opts.requireNoModerationPending
+              ? sql`coalesce(${aiTask.taskInfo}, '') NOT LIKE '%"outputModerationPending":true%'`
+              : undefined
+          )
+        )
         .returning({ id: aiTask.id });
       if (!claimed) {
         return null;
