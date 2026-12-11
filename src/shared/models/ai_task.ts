@@ -1,4 +1,16 @@
-import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  sql,
+} from 'drizzle-orm';
 
 import { db } from '@/core/db';
 import { aiTask, credit } from '@/config/db/schema';
@@ -94,8 +106,37 @@ export async function findAITaskByProviderTaskId({
   return result || null;
 }
 
-export async function updateAITaskById(id: string, updateAITask: UpdateAITask) {
+export async function updateAITaskById(
+  id: string,
+  updateAITask: UpdateAITask,
+  opts: { expectStatus?: string; requireNoModerationPending?: boolean } = {}
+) {
   const result = await db().transaction(async (tx: any) => {
+    // Optional compare-and-set: only apply (and refund) if the task is still in
+    // the status the caller saw. The row lock taken here makes a second,
+    // concurrent caller (page poll, webhook, background sync) see the new
+    // status and skip, so a failed task is never refunded twice.
+    if (opts.expectStatus !== undefined) {
+      const [claimed] = await tx
+        .update(aiTask)
+        .set({ updatedAt: new Date() })
+        .where(
+          and(
+            eq(aiTask.id, id),
+            eq(aiTask.status, opts.expectStatus),
+            // Timeout path: never overwrite a finished render whose output
+            // check was deferred by another poll in the meantime.
+            opts.requireNoModerationPending
+              ? sql`coalesce(${aiTask.taskInfo}, '') NOT LIKE '%"outputModerationPending":true%'`
+              : undefined
+          )
+        )
+        .returning({ id: aiTask.id });
+      if (!claimed) {
+        return null;
+      }
+    }
+
     // task failed, Revoke credit consumption record
     if (updateAITask.status === AITaskStatus.FAILED && updateAITask.creditId) {
       // get consumed credit record
@@ -217,4 +258,41 @@ export async function getAITasks({
   }
 
   return result;
+}
+
+/**
+ * Tasks still waiting on the provider that nobody has looked at recently
+ * (the user closed the page). Used by the background sync cron.
+ */
+export async function findIdleActiveAITasks({
+  idleBefore,
+  createdAfter,
+  limit,
+}: {
+  idleBefore: Date;
+  createdAfter: Date;
+  limit: number;
+}) {
+  return db()
+    .select()
+    .from(aiTask)
+    .where(
+      and(
+        inArray(aiTask.status, [AITaskStatus.PENDING, AITaskStatus.PROCESSING]),
+        isNotNull(aiTask.taskId),
+        isNull(aiTask.deletedAt),
+        lt(aiTask.updatedAt, idleBefore),
+        gt(aiTask.createdAt, createdAfter)
+      )
+    )
+    .orderBy(asc(aiTask.updatedAt))
+    .limit(limit);
+}
+
+/** Marks a still-running task as looked at, so the next cron run moves on to others. */
+export async function touchAITaskIfStatus(id: string, status: string) {
+  await db()
+    .update(aiTask)
+    .set({ updatedAt: new Date() })
+    .where(and(eq(aiTask.id, id), eq(aiTask.status, status)));
 }

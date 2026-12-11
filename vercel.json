@@ -38,6 +38,10 @@
     {
       "path": "/api/internal/cron/subscription-monthly-credits",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/internal/cron/ai-task-sync",
+      "schedule": "*/5 * * * *"
     }
   ]
 }
