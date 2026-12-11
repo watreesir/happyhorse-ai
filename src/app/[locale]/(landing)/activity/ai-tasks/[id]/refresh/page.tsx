@@ -3,10 +3,8 @@ import { getTranslations } from 'next-intl/server';
 import { redirect } from '@/core/i18n/navigation';
 import { AITaskStatus } from '@/extensions/ai';
 import { Empty } from '@/shared/blocks/common';
-import { findAITaskById, updateAITaskById } from '@/shared/models/ai_task';
-import { getAIService } from '@/shared/services/ai';
-import { sendAITaskCompletionEmailIfNeeded } from '@/shared/services/ai-task-notify';
-import { moderateAITaskOutput } from '@/shared/services/seeapi-moderation';
+import { findAITaskById } from '@/shared/models/ai_task';
+import { syncAITaskWithProvider } from '@/shared/services/ai-task-sync';
 
 export default async function RefreshAITaskPage({
   params,
@@ -21,54 +19,17 @@ export default async function RefreshAITaskPage({
     return <Empty message="Task not found" />;
   }
 
-  // query task
+  // Same guarded path as the page poll, webhook and background sync:
+  // compare-and-set on status, refund on failure, failed tasks stay final.
   if (
     [AITaskStatus.PENDING, AITaskStatus.PROCESSING].includes(
       task.status as AITaskStatus
     )
   ) {
-    const aiService = await getAIService();
-    const aiProvider = aiService.getProvider(task.provider);
-    if (!aiProvider) {
-      return <Empty message="Invalid AI provider" />;
-    }
-
-    const result = await aiProvider?.query?.({
-      taskId: task.taskId,
-      mediaType: task.mediaType,
-      model: task.model,
-    });
-
-    // SeeAPI output check (fail closed); a check that could not run leaves the task pending.
-    const outputModeration =
-      result && result.taskStatus && result.taskInfo
-        ? await moderateAITaskOutput({
-            previousStatus: task.status,
-            previousTaskInfo: task.taskInfo,
-            result,
-            successStatus: AITaskStatus.SUCCESS,
-            failedStatus: AITaskStatus.FAILED,
-          })
-        : null;
-
-    if (outputModeration && outputModeration.kind !== 'keep') {
-      const moderatedResult = outputModeration.result;
-      const previousStatus = task.status;
-      const updatedTask = await updateAITaskById(task.id, {
-        status: moderatedResult.taskStatus,
-        taskInfo: moderatedResult.taskInfo
-          ? JSON.stringify(moderatedResult.taskInfo)
-          : null,
-        taskResult: moderatedResult.taskResult
-          ? JSON.stringify(moderatedResult.taskResult)
-          : null,
-      });
-      if (updatedTask) {
-        await sendAITaskCompletionEmailIfNeeded({
-          previousStatus,
-          task: updatedTask,
-        });
-      }
+    try {
+      await syncAITaskWithProvider(task);
+    } catch (error: any) {
+      return <Empty message={error?.message || 'Refresh failed'} />;
     }
   }
 
