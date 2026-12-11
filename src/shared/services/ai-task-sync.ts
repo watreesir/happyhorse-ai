@@ -137,6 +137,9 @@ export async function syncAITaskDetailed(
     // this task on, it owns the refund and the email; return the fresh row.
     const updatedTask = await updateAITaskById(task.id, updateAITask, {
       expectStatus: task.status,
+      // A still-running provider response must not wipe a deferral another
+      // sync saved meanwhile; only a final result (moderated) may replace it.
+      requireNoModerationPending: isActiveAITaskStatus(updateAITask.status),
     });
     if (!updatedTask) {
       return {
