@@ -6,6 +6,7 @@ import {
 import {
   failTimedOutAITask,
   isActiveAITaskStatus,
+  isAwaitingOutputModeration,
   syncAITaskDetailed,
 } from '@/shared/services/ai-task-sync';
 
@@ -78,7 +79,7 @@ export async function GET(request: Request) {
       counts.finished += 1;
       continue;
     }
-    if (awaitingModeration) {
+    if (awaitingModeration || isAwaitingOutputModeration(current)) {
       // The render is done; only the output check is pending (provider
       // outage). Keep retrying it instead of failing and refunding the task.
       counts.awaitingModeration += 1;

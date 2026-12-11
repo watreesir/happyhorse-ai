@@ -9,6 +9,24 @@ import { getAIService } from '@/shared/services/ai';
 import { sendAITaskCompletionEmailIfNeeded } from '@/shared/services/ai-task-notify';
 import { moderateAITaskOutput } from '@/shared/services/seeapi-moderation';
 
+const PENDING_MARK = 'outputModerationPending';
+
+function parseTaskInfo(
+  raw: string | null | undefined
+): Record<string, unknown> {
+  try {
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** True once the provider reported the render done but the output check is still pending. */
+export function isAwaitingOutputModeration(task: Pick<AITask, 'taskInfo'>) {
+  return parseTaskInfo(task.taskInfo)[PENDING_MARK] === true;
+}
+
 const ACTIVE = new Set<string>([AITaskStatus.PENDING, AITaskStatus.PROCESSING]);
 
 export function isActiveAITaskStatus(status?: string | null) {
@@ -74,10 +92,25 @@ export async function syncAITaskDetailed(
     failedStatus: AITaskStatus.FAILED,
   });
   if (outputModeration.kind === 'keep') {
-    return {
-      task,
-      awaitingModeration: result.taskStatus === AITaskStatus.SUCCESS,
-    };
+    if (result.taskStatus !== AITaskStatus.SUCCESS) {
+      return { task, awaitingModeration: false };
+    }
+    // The render is finished; only the output check could not run. Record
+    // that on the row so a later run that cannot reach the provider still
+    // knows not to time out and refund this task.
+    let kept = task;
+    if (!isAwaitingOutputModeration(task)) {
+      const info = parseTaskInfo(task.taskInfo);
+      kept =
+        (await updateAITaskById(
+          task.id,
+          {
+            taskInfo: JSON.stringify({ ...info, [PENDING_MARK]: true }),
+          },
+          { expectStatus: task.status }
+        )) || task;
+    }
+    return { task: kept, awaitingModeration: true };
   }
   const moderatedResult = outputModeration.result;
 
@@ -128,12 +161,7 @@ export async function syncAITaskDetailed(
  * Returns null when someone else finished the task first.
  */
 export async function failTimedOutAITask(task: AITask): Promise<AITask | null> {
-  let info: Record<string, unknown> = {};
-  try {
-    info = task.taskInfo ? JSON.parse(task.taskInfo) : {};
-  } catch {
-    info = {};
-  }
+  const info = parseTaskInfo(task.taskInfo);
   const failed = await updateAITaskById(
     task.id,
     {
