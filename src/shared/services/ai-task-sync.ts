@@ -24,6 +24,29 @@ export function isActiveAITaskStatus(status?: string | null) {
  * Throws when the provider cannot be asked (unknown provider, query failed).
  */
 export async function syncAITaskWithProvider(task: AITask): Promise<AITask> {
+  return (await syncAITaskDetailed(task)).task;
+}
+
+export type AITaskSyncOutcome = {
+  task: AITask;
+  // The provider finished the render but the output safety check could not
+  // run yet: the result is real and must not be timed out or refunded.
+  awaitingModeration: boolean;
+};
+
+/**
+ * Same as syncAITaskWithProvider, and also says whether a finished render is
+ * waiting on the output check. A failed task is final (its credits were
+ * refunded), so it is returned as is and never re-read from the provider:
+ * a late success must not turn a refunded task into a delivered one.
+ */
+export async function syncAITaskDetailed(
+  task: AITask
+): Promise<AITaskSyncOutcome> {
+  if (task.status === AITaskStatus.FAILED) {
+    return { task, awaitingModeration: false };
+  }
+
   const aiService = await getAIService();
   const aiProvider = aiService.getProvider(task.provider);
   if (!aiProvider) {
@@ -51,7 +74,10 @@ export async function syncAITaskWithProvider(task: AITask): Promise<AITask> {
     failedStatus: AITaskStatus.FAILED,
   });
   if (outputModeration.kind === 'keep') {
-    return task;
+    return {
+      task,
+      awaitingModeration: result.taskStatus === AITaskStatus.SUCCESS,
+    };
   }
   const moderatedResult = outputModeration.result;
 
@@ -80,7 +106,10 @@ export async function syncAITaskWithProvider(task: AITask): Promise<AITask> {
       expectStatus: task.status,
     });
     if (!updatedTask) {
-      return (await findAITaskById(task.id)) || task;
+      return {
+        task: (await findAITaskById(task.id)) || task,
+        awaitingModeration: false,
+      };
     }
     persistedTask = updatedTask;
   }
@@ -90,7 +119,7 @@ export async function syncAITaskWithProvider(task: AITask): Promise<AITask> {
     task: persistedTask,
   });
 
-  return persistedTask;
+  return { task: persistedTask, awaitingModeration: false };
 }
 
 /**

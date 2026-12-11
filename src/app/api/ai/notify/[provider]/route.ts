@@ -1,13 +1,6 @@
-import { AITaskStatus } from '@/extensions/ai/types';
 import { respData, respErr } from '@/shared/lib/resp';
-import {
-  findAITaskByProviderTaskId,
-  UpdateAITask,
-  updateAITaskById,
-} from '@/shared/models/ai_task';
-import { getAIService } from '@/shared/services/ai';
-import { sendAITaskCompletionEmailIfNeeded } from '@/shared/services/ai-task-notify';
-import { moderateAITaskOutput } from '@/shared/services/seeapi-moderation';
+import { findAITaskByProviderTaskId } from '@/shared/models/ai_task';
+import { syncAITaskDetailed } from '@/shared/services/ai-task-sync';
 
 function extractTaskIdFromPayload(payload: any): string | null {
   if (!payload || typeof payload !== 'object') {
@@ -85,70 +78,9 @@ export async function POST(
       });
     }
 
-    const aiService = await getAIService();
-    const aiProvider = aiService.getProvider(provider);
-    if (!aiProvider) {
-      return respErr('invalid ai provider');
-    }
-
-    const result = await aiProvider.query?.({
-      taskId: task.taskId,
-      mediaType: task.mediaType,
-      model: task.model,
-    });
-
-    if (!result?.taskStatus) {
-      return respErr('query ai task failed');
-    }
-
-    const previousStatus = task.status;
-    // SeeAPI output check (fail closed) before a successful result is saved or shown.
-    const outputModeration = await moderateAITaskOutput({
-      previousStatus: task.status,
-      previousTaskInfo: task.taskInfo,
-      result,
-      successStatus: AITaskStatus.SUCCESS,
-      failedStatus: AITaskStatus.FAILED,
-    });
-    if (outputModeration.kind === 'keep') {
-      return respData({
-        accepted: true,
-        provider,
-        id: task.id,
-        status: task.status,
-      });
-    }
-    const moderatedResult = outputModeration.result;
-
-    const updateAITask: UpdateAITask = {
-      status: moderatedResult.taskStatus,
-      taskInfo: moderatedResult.taskInfo
-        ? JSON.stringify(moderatedResult.taskInfo)
-        : null,
-      taskResult: moderatedResult.taskResult
-        ? JSON.stringify(moderatedResult.taskResult)
-        : null,
-      // A blocked result keeps its charge: the provider already ran it.
-      creditId: outputModeration.kind === 'blocked' ? undefined : task.creditId,
-    };
-
-    const shouldPersist =
-      updateAITask.status !== task.status ||
-      updateAITask.taskInfo !== task.taskInfo ||
-      updateAITask.taskResult !== task.taskResult;
-
-    let persistedTask = task;
-    if (shouldPersist) {
-      const updatedTask = await updateAITaskById(task.id, updateAITask);
-      if (updatedTask) {
-        persistedTask = updatedTask;
-      }
-    }
-
-    await sendAITaskCompletionEmailIfNeeded({
-      previousStatus,
-      task: persistedTask,
-    });
+    // Same path as the page poll and the background sync: compare-and-set
+    // on the status we read, and a failed (refunded) task stays failed.
+    const { task: persistedTask } = await syncAITaskDetailed(task);
 
     return respData({
       accepted: true,
