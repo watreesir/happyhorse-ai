@@ -24,10 +24,14 @@ export interface ResendConfigs extends EmailConfigs {
 /**
  * Resend answers 429 daily_quota_exceeded / monthly_quota_exceeded when the
  * plan's quota is used up (https://resend.com/docs/api-reference/errors,
- * checked 2026-12-15). After that this instance skips Resend until the quota
- * can have reset, so the EmailManager goes straight to the next provider.
+ * checked 2026-12-15). After that this instance skips that API key until the
+ * quota can have reset, so the EmailManager goes straight to the next
+ * provider. The pause is per key: a new key in settings is tried at once.
+ * Monthly quotas reset on the billing date, which we don't know, so that
+ * pause is one hour
+ * (https://resend.com/docs/knowledge-base/account-quotas-and-limits).
  */
-let resendPausedUntil = 0;
+const resendPausedUntil = new Map<string, number>();
 
 export function resendPauseUntil(
   status: number | null | undefined,
@@ -38,8 +42,7 @@ export function resendPauseUntil(
   const d = new Date(now);
   if (name === 'daily_quota_exceeded')
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
-  if (name === 'monthly_quota_exceeded')
-    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+  if (name === 'monthly_quota_exceeded') return now + 60 * 60 * 1000;
   return 0;
 }
 
@@ -64,7 +67,25 @@ const RESEND_NAME_STATUS: Record<string, number> = {
 };
 
 export function resetResendPause() {
-  resendPausedUntil = 0;
+  resendPausedUntil.clear();
+}
+
+// The SDK reports a non-JSON error response (a gateway 502/503 page) as
+// application_error "Internal server error..." with no status; a network
+// failure uses the same name with "Unable to fetch data...", which must not
+// fail over because Resend may already have sent the mail.
+export function resendStatusFromError(err: {
+  statusCode?: number | null;
+  name?: string;
+  message?: string;
+}): number | undefined {
+  if (typeof err.statusCode === 'number') return err.statusCode;
+  if (
+    err.name === 'application_error' &&
+    err.message?.startsWith('Internal server error.')
+  )
+    return 502;
+  return RESEND_NAME_STATUS[err.name ?? ''];
 }
 
 export class ResendProvider implements EmailProvider {
@@ -79,7 +100,7 @@ export class ResendProvider implements EmailProvider {
   }
 
   async sendEmail(email: EmailMessage): Promise<EmailSendResult> {
-    if (Date.now() < resendPausedUntil) {
+    if (Date.now() < (resendPausedUntil.get(this.configs.apiKey) ?? 0)) {
       return {
         success: false,
         error: 'Resend quota used up, paused until it resets',
@@ -140,14 +161,15 @@ export class ResendProvider implements EmailProvider {
 
       if (result.error) {
         // The API body carries statusCode; fall back to the error name.
-        const { statusCode: raw, name } = result.error as {
+        const err = result.error as {
           statusCode?: number | null;
           name?: string;
+          message?: string;
         };
-        const statusCode =
-          typeof raw === 'number' ? raw : RESEND_NAME_STATUS[name ?? ''];
+        const name = err.name;
+        const statusCode = resendStatusFromError(err);
         const pause = resendPauseUntil(statusCode, name);
-        if (pause) resendPausedUntil = pause;
+        if (pause) resendPausedUntil.set(this.configs.apiKey, pause);
         console.warn('[email] resend failed', { statusCode, name });
         return {
           success: false,
