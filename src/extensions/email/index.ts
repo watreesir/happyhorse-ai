@@ -36,6 +36,11 @@ export interface EmailSendResult {
   messageId?: string;
   error?: string;
   provider: string;
+  /**
+   * true when this provider surely did not send the mail and another
+   * provider may (quota used up, rate limit, bad key, server error)
+   */
+  failover?: boolean;
 }
 
 /**
@@ -80,7 +85,8 @@ export class EmailManager {
     return this.providers.find((p) => p.name === name);
   }
 
-  // send email using default provider
+  // send email using default provider; when it surely could not send
+  // (e.g. Resend's daily quota is used up) try the other providers in order
   async sendEmail(email: EmailMessage): Promise<EmailSendResult> {
     // set default provider if not set
     if (!this.defaultProvider && this.providers.length > 0) {
@@ -91,7 +97,19 @@ export class EmailManager {
       throw new Error('No email provider configured');
     }
 
-    return this.defaultProvider.sendEmail(email);
+    const order = [
+      this.defaultProvider,
+      ...this.providers.filter((p) => p !== this.defaultProvider),
+    ];
+    let result: EmailSendResult | undefined;
+    for (const provider of order) {
+      result = await provider.sendEmail(email);
+      if (result.success || !result.failover) return result;
+      console.warn('[email] provider failed, trying next', {
+        provider: provider.name,
+      });
+    }
+    return result!;
   }
 
   // send email using specific provider
